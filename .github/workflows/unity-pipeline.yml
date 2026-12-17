@@ -1,114 +1,84 @@
-name: Unity Android Studio
+name: Build Android APK (Godot 4.3)
 
 on:
   push:
     branches: [ main ]
     paths:
-      - 'eternal-sword-unity*.zip'
+      - 'eternal-sword-godot*.zip'
+      - '.github/workflows/unity-pipeline.yml'
   workflow_dispatch:
-    inputs:
-      mode:
-        description: 'Choose action'
-        required: true
-        default: '1-get-license'
-        type: choice
-        options:
-          - '1-get-license'
-          - '2-build-apk'
 
 jobs:
-  get-license:
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == '1-get-license'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Generate Unity Activation File (.alf) via Docker
-        run: |
-          mkdir -p activation_out
-          docker run --rm \
-            -v "$PWD/activation_out:/out" \
-            -w /out \
-            unityci/editor:ubuntu-2022.3.42f1-base-3 \
-            bash -c '
-              if [ -x /opt/unity/Editor/Unity ]; then
-                xvfb-run --auto-servernum --server-args="-screen 0 640x480x24" \
-                  /opt/unity/Editor/Unity -batchmode -nographics -logFile - -createManualActivationFile || true
-              else
-                unity-editor -batchmode -nographics -logFile - -createManualActivationFile || true
-              fi
-              ls -la /out
-            '
-          if ! ls activation_out/*.alf 1> /dev/null 2>&1; then
-            echo "ERROR: .alf file was not generated."
-            exit 1
-          fi
-
-      - name: Upload Activation File (.alf)
-        uses: actions/upload-artifact@v4
-        with:
-          name: Unity-Activation-File-ALF
-          path: activation_out/*.alf
-          retention-days: 7
-
   build-apk:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == '2-build-apk')
     runs-on: ubuntu-latest
     steps:
-      - name: Check Unity License
-        id: check_lic
-        env:
-          LIC: ${{ secrets.UNITY_LICENSE }}
-        run: |
-          if [ -z "$LIC" ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "UNITY_LICENSE secret is missing. Run 1-get-license first."
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-              exit 1
-            fi
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Checkout Repository
-        if: steps.check_lic.outputs.ready == 'true'
         uses: actions/checkout@v4
 
-      - name: Unpack Latest Unity Project ZIP
-        if: steps.check_lic.outputs.ready == 'true'
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Unpack Latest Godot Project ZIP
         run: |
-          ZIP_FILE=$(ls -t eternal-sword-unity*.zip | head -n 1)
+          ZIP_FILE=$(ls -t eternal-sword-godot*.zip | head -n 1)
           echo "Unpacking $ZIP_FILE ..."
-          rm -rf unity_project
-          mkdir -p unity_project
-          unzip -qo "$ZIP_FILE" -d unity_project
-          rm -rf unity_project/.github
-          ls -la unity_project
+          rm -rf godot_project
+          mkdir -p godot_project
+          unzip -qo "$ZIP_FILE" -d godot_project
+          ls -la godot_project
 
-      - name: Cache Unity Library
-        if: steps.check_lic.outputs.ready == 'true'
-        uses: actions/cache@v4
-        with:
-          path: unity_project/Library
-          key: Library-Android-2022.3.42f1-${{ hashFiles('eternal-sword-unity*.zip') }}
-          restore-keys: |
-            Library-Android-2022.3.42f1-
+      - name: Download Godot 4.3 and Android Templates
+        run: |
+          GODOT_VERSION="4.3-stable"
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
+          mkdir -p "$TEMPLATE_DIR" /tmp/godot
 
-      - name: Build Android APK (Unity URP)
-        if: steps.check_lic.outputs.ready == 'true'
-        uses: game-ci/unity-builder@v4
-        env:
-          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-        with:
-          unityVersion: 2022.3.42f1
-          projectPath: unity_project
-          targetPlatform: Android
-          androidExportType: androidPackage
-          buildName: ESL_Unity_3D
-          buildsPath: build
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip" -O /tmp/godot/godot.zip
+          unzip -q /tmp/godot/godot.zip -d /tmp/godot
+          chmod +x "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          sudo mv "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" /usr/local/bin/godot
 
-      - name: Upload APK Artifact
-        if: steps.check_lic.outputs.ready == 'true'
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz" -O /tmp/godot/templates.tpz
+          unzip -q /tmp/godot/templates.tpz -d /tmp/godot/templates
+          mv /tmp/godot/templates/templates/* "$TEMPLATE_DIR/"
+
+      - name: Configure Android SDK and Debug Keystore
+        run: |
+          if [ -z "$ANDROID_HOME" ]; then
+            export ANDROID_HOME="/usr/local/lib/android/sdk"
+          fi
+
+          mkdir -p "$HOME/.android" "$HOME/.config/godot"
+
+          keytool -genkey -v -keystore "$HOME/.android/debug.keystore" \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=ESLStudio,C=US"
+
+          cat <<EOF > "$HOME/.config/godot/editor_settings-4.3.tres"
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "${JAVA_HOME}"
+          export/android/android_sdk_path = "${ANDROID_HOME}"
+          export/android/debug_keystore = "${HOME}/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Import Project and Export Signed APK
+        run: |
+          mkdir -p "$PWD/build"
+          godot --headless --path godot_project --import || true
+          godot --headless --path godot_project --export-debug "Android" "$PWD/build/ESL_3D_v0.2.apk"
+          ls -lh "$PWD/build/ESL_3D_v0.2.apk"
+
+      - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
-          name: ESL-Unity-3D-APK
-          path: build/Android
+          name: ESL-3D-v0.2-APK
+          path: build/ESL_3D_v0.2.apk
           retention-days: 30
