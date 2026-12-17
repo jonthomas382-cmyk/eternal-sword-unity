@@ -1,0 +1,99 @@
+name: Unity Android Studio
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'eternal-sword-unity*.zip'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Choose action'
+        required: true
+        default: '1-get-license'
+        type: choice
+        options:
+          - '1-get-license'
+          - '2-build-apk'
+
+jobs:
+  get-license:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == '1-get-license'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate Unity Activation File (.alf)
+        uses: game-ci/unity-request-activation-file@v2
+        id: getManualLicenseFile
+        with:
+          unityVersion: 2022.3.42f1
+
+      - name: Upload Activation File (.alf)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Unity-Activation-File-ALF
+          path: ${{ steps.getManualLicenseFile.outputs.filePath }}
+          retention-days: 7
+
+  build-apk:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == '2-build-apk')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Unity License
+        id: check_lic
+        env:
+          LIC: ${{ secrets.UNITY_LICENSE }}
+        run: |
+          if [ -z "$LIC" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "UNITY_LICENSE secret is missing. Run 1-get-license first."
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              exit 1
+            fi
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout Repository
+        if: steps.check_lic.outputs.ready == 'true'
+        uses: actions/checkout@v4
+
+      - name: Unpack Latest Unity Project ZIP
+        if: steps.check_lic.outputs.ready == 'true'
+        run: |
+          ZIP_FILE=$(ls -t eternal-sword-unity*.zip | head -n 1)
+          echo "Unpacking $ZIP_FILE ..."
+          rm -rf unity_project
+          mkdir -p unity_project
+          unzip -qo "$ZIP_FILE" -d unity_project
+          rm -rf unity_project/.github
+          ls -la unity_project
+
+      - name: Cache Unity Library
+        if: steps.check_lic.outputs.ready == 'true'
+        uses: actions/cache@v4
+        with:
+          path: unity_project/Library
+          key: Library-Android-2022.3.42f1-${{ hashFiles('eternal-sword-unity*.zip') }}
+          restore-keys: |
+            Library-Android-2022.3.42f1-
+
+      - name: Build Android APK (Unity URP)
+        if: steps.check_lic.outputs.ready == 'true'
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+        with:
+          unityVersion: 2022.3.42f1
+          projectPath: unity_project
+          targetPlatform: Android
+          androidExportType: androidPackage
+          buildName: ESL_Unity_3D
+          buildsPath: build
+
+      - name: Upload APK Artifact
+        if: steps.check_lic.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ESL-Unity-3D-APK
+          path: build/Android
+          retention-days: 30
