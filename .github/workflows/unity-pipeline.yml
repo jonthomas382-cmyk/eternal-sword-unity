@@ -21,17 +21,32 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.mode == '1-get-license'
     runs-on: ubuntu-latest
     steps:
-      - name: Generate Unity Activation File (.alf)
-        uses: game-ci/unity-request-activation-file@v2
-        id: getManualLicenseFile
-        with:
-          unityVersion: 2022.3.42f1
+      - name: Generate Unity Activation File (.alf) via Docker
+        run: |
+          mkdir -p activation_out
+          docker run --rm \
+            -v "$PWD/activation_out:/out" \
+            -w /out \
+            unityci/editor:ubuntu-2022.3.42f1-base-3 \
+            bash -c '
+              if [ -x /opt/unity/Editor/Unity ]; then
+                xvfb-run --auto-servernum --server-args="-screen 0 640x480x24" \
+                  /opt/unity/Editor/Unity -batchmode -nographics -logFile - -createManualActivationFile || true
+              else
+                unity-editor -batchmode -nographics -logFile - -createManualActivationFile || true
+              fi
+              ls -la /out
+            '
+          if ! ls activation_out/*.alf 1> /dev/null 2>&1; then
+            echo "ERROR: .alf file was not generated."
+            exit 1
+          fi
 
       - name: Upload Activation File (.alf)
         uses: actions/upload-artifact@v4
         with:
           name: Unity-Activation-File-ALF
-          path: ${{ steps.getManualLicenseFile.outputs.filePath }}
+          path: activation_out/*.alf
           retention-days: 7
 
   build-apk:
